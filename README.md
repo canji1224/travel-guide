@@ -152,6 +152,7 @@ python3 .dsh/skills/travel-guide/scripts/share_card.py 分享卡片.json \
 |---|---|---|
 | `travel-guide/scripts/douyin_pick.py` | 抓抖音 `/shipin/<id>`，出标题 + AI 文稿 | 无（匿名） |
 | `travel-guide/scripts/xhs_pick.py` | 走本地 xiaohongshu-mcp 服务取小红书笔记 | 需自建服务，见 [工具/README.md](工具/README.md) |
+| `travel-guide/scripts/food_pick.py` | 走本地 Edge CDP 取美团/大众点评评分与团购 + 抖音团购探店 | macOS Edge + 登录大众点评/抖音，见 [工具/food-browser/README.md](工具/food-browser/README.md) |
 | `travel-guide/scripts/amap_route.py` | SVG/HTML 路线图 + 高德深链（`--live` 走 OSRM 真实路程） | 无（`--live` 需联网） |
 | `travel-guide/scripts/share_card.py` | JSON → 750px 分享长图，写剪贴板并唤起微信/QQ | macOS + Microsoft Edge + Pillow |
 | `trip-planner-cn/scripts/plan_lint.py` | 行程机械自查（`--strict`） | 无 |
@@ -195,7 +196,7 @@ python3 .dsh/skills/travel-guide/scripts/share_card.py 分享卡片.json \
 
 这个仓库里的 `.gitignore` 不是摆设：
 
-- **登录态永不入库**：`工具/xhs-mcp/.home/`（浏览器 profile）、各类 `cookies.json`、`*.log` 全部忽略。
+- **登录态永不入库**：`工具/xhs-mcp/.home/`、`工具/food-browser/.profile/`（浏览器 profile）、各类 `cookies.json`、`*.log` 全部忽略。
 - **API Key 放在工作区外**：高德 Key 存 `~/.dsh/amap/key`（`chmod 600`），目录 `chmod 700`。
 - **示例已脱敏**：仓库里的长风公园示例去掉了居住小区、人物称呼和账号信息，只保留公共路线、地铁站与官方来源；路线图和长图都是脱敏后重新渲染的。
 - **第三方正文不入库**：小红书的原文与抖音 AI 文稿只留在本地，仓库里只有链接、标题和「采纳了什么」。

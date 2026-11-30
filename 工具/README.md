@@ -4,6 +4,7 @@
 |---|---|---|---|
 | 抖音取材 | ✅ 就绪 | `.dsh/skills/travel-guide/scripts/douyin_pick.py` | 不需要 |
 | 小红书取材 | ✅ 已登录 | `.dsh/skills/travel-guide/scripts/xhs_pick.py`（依赖 `工具/xhs-mcp/start.sh`） | 已完成（账号信息只存本机） |
+| 餐饮团购与评分 | ✅ 已登录 | `.dsh/skills/travel-guide/scripts/food_pick.py`（依赖 `工具/food-browser/start.sh`） | 需登录大众点评（美团同源）+ 抖音 |
 | 高德 API | ⚪ 待 Key | `~/.dsh/amap/key` | 不需要登录，要申请 Key |
 | OSRM 路网 | ✅ 就绪 | `amap_route.py --live` | 不需要 |
 
@@ -13,7 +14,7 @@
 python3 工具/doctor.py
 ```
 
-会打印四条腿的实时状态（抖音连通、小红书服务、高德 Key、OSRM）。
+会打印五条腿的实时状态（抖音连通、小红书服务、餐饮团购浏览器、高德 Key、OSRM）。
 
 仓库自检：
 
@@ -39,6 +40,24 @@ python3 .dsh/skills/travel-guide/scripts/xhs_pick.py \
 
 - 登录态与浏览器都存在 `工具/xhs-mcp/.home`（约 370MB），删掉这个目录等于退出登录。
 - 用法边界：只读、单次 ≤10 篇、页间 ≥3 秒、不建库、不存全文。
+
+## 餐饮评分与团购（美团 / 大众点评 / 抖音）
+
+```bash
+工具/food-browser/login.sh   # 首次使用或登录失效：弹可见 Edge 窗口扫码登录大众点评（美团）与抖音
+工具/food-browser/start.sh   # 已登录过时启动本地 Edge CDP（默认 127.0.0.1:18061）
+```
+
+取材用 `food_pick.py`：
+
+```bash
+python3 .dsh/skills/travel-guide/scripts/food_pick.py \
+  --city 上海 --keyword "外婆家" --limit 2 \
+  -o 素材/food.json --md 素材/food.md
+```
+
+- 美团已下线独立桌面消费搜索页，桌面端餐饮评分与美团/点评团购统一在大众点评展示；登录态仅存本机 `工具/food-browser/.profile/`（已 `.gitignore`）。
+- 用法边界：只读、单次 ≤3 家店、页间 ≥3 秒；遇到验证页立即停下提示人类处理。
 
 ## 高德 Key
 

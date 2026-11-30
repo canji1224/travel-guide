@@ -39,7 +39,8 @@ whenToUse: 用户提出任何与旅行规划、行程安排、路线设计、攻
 ## 2. 取材（三条腿，缺一不可）
 
 1. **平台经验**：抖音用 `scripts/douyin_pick.py` 自动抓；小红书用 `scripts/xhs_pick.py`
-   （走本地已登录的 `工具/xhs-mcp` 服务，服务没起先跑 `工具/xhs-mcp/start.sh`）。
+   （走本地已登录的 `工具/xhs-mcp` 服务，服务没起先跑 `工具/xhs-mcp/start.sh`）；
+   涉及吃饭/选餐厅时，用 `scripts/food_pick.py` 取美团/大众点评评分、人均、营业时间、到店团购套餐与抖音团购探店线索（走本地 `工具/food-browser`）。
 2. **官方事实**：开放时间、票价、预约规则、交通接驳。
 3. **地图**：坐标、距离、耗时。
 
@@ -120,6 +121,7 @@ python3 .dsh/skills/travel-guide/scripts/share_card.py 分享卡片.json \
 |---|---|---|
 | `scripts/douyin_pick.py` | 抓抖音 /shipin 页，出标题 + AI 文稿 | 无 |
 | `scripts/xhs_pick.py` | 小红书搜索 + 正文 + 评论（走本地 xhs-mcp） | 需登录态与服务 |
+| `scripts/food_pick.py` | 美团/大众点评评分与团购套餐 + 抖音团购探店（走本地 Edge CDP） | 需登录大众点评与抖音 |
 | `scripts/amap_route.py` | 出 SVG/HTML 路线图 + 高德深链；`--live` 用 OSRM 算真实路程/耗时 | 无（`--live` 需联网） |
 | `../trip-planner-cn/scripts/plan_lint.py` | 计划 JSON 机械门禁 | 无 |
 | `../trip-planner-cn/scripts/render_plan.py` | 计划 → 单文件 HTML 路书 | 无 |

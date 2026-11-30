@@ -1,9 +1,12 @@
-# ==== 本地登录态 / 抓取缓存（含小红书 cookie，绝不能提交）====
+# ==== 本地登录态 / 抓取缓存（含小红书、大众点评/美团、抖音 cookie，绝不能提交）====
 cookies.json
 工具/xhs-mcp/cookies.json
 工具/xhs-mcp/.home/
 工具/xhs-mcp/*.log
 工具/xhs-mcp/__pycache__/
+工具/food-browser/.profile/
+工具/food-browser/*.log
+工具/food-browser/__pycache__/
 # 第三方二进制（按 工具/xhs-mcp/README.md 自行下载）
 工具/xhs-mcp/xiaohongshu-mcp
 工具/xhs-mcp/xiaohongshu-login

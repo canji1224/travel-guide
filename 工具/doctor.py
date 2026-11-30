@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""doctor.py —— 攻略取材链路自检：抖音 / 小红书 / 高德 / OSRM 四条腿逐个探活。
+"""doctor.py —— 攻略取材链路自检：抖音 / 小红书 / 餐饮团购 / 高德 / OSRM 五条腿逐个探活。
 
 用法：python3 工具/doctor.py
 """
@@ -105,9 +105,37 @@ def check_xhs():
         return "WARN", f"服务在跑但探测失败：{str(exc)[:60]}"
 
 
+def check_food_browser():
+    port = int(os.environ.get("FOOD_BROWSER_PORT", "18061"))
+    prof = ROOT / "工具/food-browser/.profile"
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=2):
+            pass
+    except Exception:  # noqa: BLE001
+        if prof.exists() and any(prof.iterdir()):
+            return "READY", f"配置目录已就绪，浏览器未启动：跑 工具/food-browser/start.sh（或 login.sh）"
+        return "LOGIN", "未配置：跑 工具/food-browser/login.sh 扫码登录大众点评（美团）与抖音"
+    try:
+        sys.path.insert(0, str(ROOT / "工具/food-browser"))
+        import cdp as cdp_mod  # noqa: PLC0415
+        st = cdp_mod.get_cookies_summary(port=port)
+        dp_ok, dy_ok = st["dianping_meituan"], st["douyin"]
+        if dp_ok and dy_ok:
+            return "OK", f"Edge CDP(:{port}) 正常｜大众点评/美团 ✅ ｜抖音 ✅"
+        missing = []
+        if not dp_ok:
+            missing.append("大众点评/美团")
+        if not dy_ok:
+            missing.append("抖音")
+        return "LOGIN", f"Edge CDP(:{port}) 在跑，待登录：{'、'.join(missing)}（跑 工具/food-browser/login.sh）"
+    except Exception as exc:  # noqa: BLE001
+        return "WARN", f"Edge CDP(:{port}) 在跑但探测失败：{str(exc)[:60]}"
+
+
 def main():
     rows = [("抖音 /shipin", *check_douyin()),
             ("小红书 MCP", *check_xhs()),
+            ("餐饮团购 CDP", *check_food_browser()),
             ("高德 API", *check_amap()),
             ("OSRM 路网", *check_osrm())]
     width = max(len(r[0]) for r in rows)
