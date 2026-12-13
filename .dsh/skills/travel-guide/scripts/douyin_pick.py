@@ -9,6 +9,7 @@
 """
 import argparse, json, re, sys, time, html as htmllib
 import urllib.request, urllib.error
+from pathlib import Path
 
 UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
       "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36")
@@ -16,12 +17,16 @@ UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
 
 def video_id(s):
     s = s.strip()
-    m = re.search(r"/shipin/(\d+)", s) or re.search(r"/video/(\d+)", s)
+    m = (re.search(r"/shipin/(\d+)", s)
+         or re.search(r"/video/(\d+)", s)
+         or re.search(r"[?&]modal_id=(\d+)", s))
     if m:
         return m.group(1)
     if re.fullmatch(r"\d{10,25}", s):
         return s
-    raise SystemExit(f"无法识别视频 id: {s!r}（需要 /shipin/<id> 链接或纯数字 id）")
+    if "v.douyin.com" in s:
+        raise ValueError(f"短链需先展开取得完整视频 id: {s!r}")
+    raise ValueError(f"无法识别视频 id: {s!r}（需要 /shipin/<id>、/video/<id>、modal_id=<id> 或纯数字 id）")
 
 
 def fetch(url, retries=2):
@@ -38,7 +43,7 @@ def fetch(url, retries=2):
         except Exception as e:  # noqa: BLE001
             last = e
             time.sleep(2 + i * 3)
-    raise SystemExit(f"抓取失败 {url}: {last}")
+    raise RuntimeError(f"抓取失败 {url}: {last}")
 
 
 def visible_lines(raw):
@@ -109,38 +114,61 @@ def main():
     args = ap.parse_args()
 
     out = {"fetched_at": time.strftime("%Y-%m-%d %H:%M:%S"), "videos": []}
+    gap = max(args.gap, 1.0)
+    ok_count = 0
     for n, tgt in enumerate(args.targets):
-        vid = video_id(tgt)
+        try:
+            vid = video_id(tgt)
+        except ValueError as exc:
+            print(f"[error] {exc}", file=sys.stderr)
+            out["videos"].append({"input": tgt, "status": "error", "error": str(exc), "items": []})
+            continue
         url = f"https://www.douyin.com/shipin/{vid}"
-        raw = fetch(url)
+        try:
+            raw = fetch(url)
+        except RuntimeError as exc:
+            print(f"[error] {exc}", file=sys.stderr)
+            out["videos"].append({"url": url, "video_id": vid, "status": "error", "error": str(exc), "items": []})
+            continue
         if len(raw) < 20000:
             print(f"[warn] {vid} 页面过小（{len(raw)}B），可能已下线或改版", file=sys.stderr)
         lines, items, publish, author = parse(raw)
-        rec = {"url": url, "video_id": vid, "publish_time": publish, "author": author,
+        rec = {"url": url, "video_id": vid, "status": "ok" if items else "empty",
+               "publish_time": publish, "author": author,
                "items": items, "page_lines": len(lines)}
         out["videos"].append(rec)
+        ok_count += 1
         n_ai = sum(1 for it in items if it["transcript"])
         print(f"[ok] {vid}: {len(items)} 条, {n_ai} 段 AI 文稿, 发布 {publish or '未知'}, 作者 {author or '未知'}")
         if n < len(args.targets) - 1:
-            time.sleep(args.gap)
+            time.sleep(gap)
 
     if args.out:
-        with open(args.out, "w", encoding="utf-8") as f:
-            json.dump(out, f, ensure_ascii=False, indent=2)
+        p = Path(args.out)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps(out, ensure_ascii=False, indent=2), encoding="utf-8")
         print(f"[saved] {args.out}")
     if args.md:
-        buf = [f"# 抖音取材 · {out['fetched_at']}\n"]
+        buf = [
+            f"# 抖音取材 · {out['fetched_at']}\n",
+            "> 注：以下 AI 文稿来自语音识别（ASR），可能存在同音错别字，引用前请人工核对；原始全文仅留本地，切勿直接提交到公开仓库。\n",
+        ]
         for v in out["videos"]:
+            if v.get("status") == "error":
+                buf.append(f"## {v.get('url') or v.get('input')}（抓取失败）\n")
+                buf.append(f"- 错误：{v.get('error', '')}\n")
+                continue
             buf.append(f"## {v['url']}\n")
             buf.append(f"- 发布时间：{v['publish_time'] or '未知'}\n- 作者：{v['author'] or '未知'}\n")
             for it in v["items"]:
                 buf.append(f"### {it['title'] or '（无标题）'} {it['duration']}\n")
                 if it["transcript"]:
                     buf.append(f"> {it['transcript']}\n")
-        with open(args.md, "w", encoding="utf-8") as f:
-            f.write("\n".join(buf))
+        p = Path(args.md)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("\n".join(buf), encoding="utf-8")
         print(f"[saved] {args.md}")
-    return 0
+    return 0 if ok_count > 0 else 1
 
 
 if __name__ == "__main__":

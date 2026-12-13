@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-amap_route_demo.py —— 零 Key / 零依赖 的高德路线图生成器
+amap_route.py —— 零 Key / 零依赖 的高德路线图生成器
 
 用途
 ----
@@ -16,22 +16,21 @@ amap_route_demo.py —— 零 Key / 零依赖 的高德路线图生成器
 2. 高德 URI 链接    —— uri.amap.com/marker|navigation，无需 Key，手机上打开
 3. 网页版路线链接    —— ditu.amap.com/dir?...，无需 Key，PC 上打开
 
-依赖：仅 Python 标准库（3.8+）。
+依赖：仅 Python 标准库（3.9+）。
 坐标系：输入默认 GCJ-02（高德/腾讯/微信用的火星坐标系）。
-        若坐标来自 GPS 轨迹或 OSM，请加 --from-wgs84 让脚本自动转换，
-        或在代码里调用 wgs84_to_gcj02()。
+        若坐标来自 GPS/OSM（WGS-84），加 --from-wgs84；
+        若坐标来自百度地图（BD-09），加 --from-bd09。
 
 示例
 ----
-    python3 amap_route_demo.py --out ../../../../行程/_demo_route.svg
-    python3 amap_route_demo.py --out route.svg --html route.html --links links.json
-    python3 amap_route_demo.py --from-json my_route.json --out route.svg
-    python3 amap_route_demo.py --from-wgs84 --out route.svg   # 输入是 GPS 原始坐标
-    python3 amap_route_demo.py --mode bus --out route.svg
+    python3 amap_route.py --out route.svg --html route.html --links links.json
+    python3 amap_route.py --from-json my_route.json --out route.svg --mode walk --live
+    python3 amap_route.py --from-json gps.json --from-wgs84 --out route.svg
+    python3 amap_route.py --from-json baidu.json --from-bd09 --out route.svg
 
-JSON 输入格式（--from-json）：
+JSON 输入格式（--from-json，兼容 lon 与 lng）：
     {"title": "北京二日游", "stops": [
-        {"name": "天安门广场", "lon": 116.397128, "lat": 39.916527},
+        {"name": "天安门广场", "lon": 116.397128, "lat": 39.916527, "note": "Day1 09:00"},
         ...
     ]}
 """
@@ -307,26 +306,44 @@ def _q(s: str) -> str:
     return quote(s, safe="")
 
 
-def build_links(stops: Sequence[Stop], mode: str = "car") -> dict:
+def build_links(stops: Sequence[Stop], mode: str = "car",
+                live: Optional[dict] = None) -> dict:
     """一次性产出攻略里最常用的那几条链接。"""
     legs = []
     for i in range(len(stops) - 1):
-        legs.append({
+        leg_rec = {
             "from": stops[i].name,
             "to": stops[i + 1].name,
+            "from_note": stops[i].note,
+            "to_note": stops[i + 1].note,
             "distance": fmt_distance(haversine_m(stops[i].lon, stops[i].lat,
                                                  stops[i + 1].lon, stops[i + 1].lat)),
             "nav": uri_navigation(stops[i], stops[i + 1], mode=mode),
             "web_dir": ditu_dir_url(stops[i], stops[i + 1], plan=mode),
-        })
-    return {
-        "markers": uri_marker(stops),
+        }
+        if live and i < len(live.get("legs", [])):
+            lv = live["legs"][i]
+            leg_rec["live_distance"] = fmt_distance(lv["distance_m"])
+            leg_rec["live_duration"] = fmt_duration(lv["duration_s"], live["time_is_estimate"])
+        legs.append(leg_rec)
+
+    batches = [uri_marker(stops[i:i + MAX_MARKERS]) for i in range(0, len(stops), MAX_MARKERS)]
+    out = {
+        "markers": batches[0],
         "marker_single": uri_marker([stops[0]]),
         "legs": legs,
         "total_distance": fmt_distance(sum(
             haversine_m(stops[i].lon, stops[i].lat, stops[i + 1].lon, stops[i + 1].lat)
             for i in range(len(stops) - 1))),
     }
+    if len(batches) > 1:
+        out["markers_batches"] = batches
+        out["markers_truncated"] = True
+    if live:
+        out["live_total_distance"] = fmt_distance(live["total_m"])
+        out["live_total_duration"] = fmt_duration(live["total_s"], live["time_is_estimate"])
+        out["live_source"] = live["source"]
+    return out
 
 
 # --------------------------------------------------------------------------
@@ -549,12 +566,26 @@ def render_html(svg: str, links: dict, title: str,
         return (f'<br><span class="live">实测 {fmt_distance(leg["distance_m"])} · '
                 f'{fmt_duration(leg["duration_s"], live["time_is_estimate"])}</span>')
 
+    def _note_span(note: str) -> str:
+        return f' <span class="note">({ _esc(note) })</span>' if note else ""
+
     rows = "\n".join(
-        f'<tr><td>{i + 1}</td><td>{_esc(l["from"])} → {_esc(l["to"])}</td>'
+        f'<tr><td>{i + 1}</td>'
+        f'<td>{_esc(l["from"])}{_note_span(l.get("from_note", ""))} → '
+        f'{_esc(l["to"])}{_note_span(l.get("to_note", ""))}</td>'
         f'<td>{l["distance"]}{_live_cell(i)}</td>'
         f'<td><a href="{_esc(l["nav"])}" target="_blank" rel="noopener">高德导航</a></td>'
         f'<td><a href="{_esc(l["web_dir"])}" target="_blank" rel="noopener">网页路线</a></td></tr>'
         for i, l in enumerate(links["legs"]))
+    dist_th = "直线 / 实测" if live else "直线距离"
+    if live:
+        total_hint = (
+            f"合计实测 {fmt_distance(live['total_m'])} · "
+            f"{fmt_duration(live['total_s'], live['time_is_estimate'])}（{live['source']}；"
+            f"直线 {links['total_distance']}）。"
+        )
+    else:
+        total_hint = f"合计 {links['total_distance']}（直线距离，实际路程更长）。"
     return f"""<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -569,17 +600,18 @@ def render_html(svg: str, links: dict, title: str,
  th{{color:{C_MUTED};font-weight:600}}
  a{{color:{C_ROUTE};text-decoration:none}} a:hover{{text-decoration:underline}}
  .live{{color:#2f7d4f;font-size:12.5px}}
+ .note{{color:{C_MUTED};font-size:12px}}
  .hint{{font-size:13px;color:{C_MUTED};margin-top:12px;line-height:1.7}}
 </style></head>
 <body><div class="wrap">
 <div class="card">{svg}</div>
 <div class="card">
-<table><thead><tr><th>#</th><th>路段</th><th>直线距离</th><th>导航</th><th>网页版</th></tr></thead>
+<table><thead><tr><th>#</th><th>路段</th><th>{dist_th}</th><th>导航</th><th>网页版</th></tr></thead>
 <tbody>{rows}</tbody></table>
 <div class="hint">
 链接由高德 URI API 生成，无需 Key。微信内置浏览器能打开 H5 页面，但
 <code>callnative=1</code> 在微信 / QQ 内置浏览器里无法唤起高德 App（官方文档明确说明），
-要导航请点右上角「在浏览器中打开」。合计 {links['total_distance']}（直线距离，实际路程更长）。
+要导航请点右上角「在浏览器中打开」。{total_hint}
 </div></div></div></body></html>"""
 
 
@@ -593,7 +625,7 @@ def render_html(svg: str, links: dict, title: str,
 #    绝不落在工作区、绝不进 git。
 # --------------------------------------------------------------------------
 
-KEY_ENV = "AMAP_MAPS_API_KEY"
+KEY_ENVS = ("AMAP_MAPS_API_KEY", "AMAP_KEY")
 KEY_DIR = Path.home() / ".dsh" / "amap"
 KEY_JSON = KEY_DIR / "credentials.json"
 KEY_TXT = KEY_DIR / "key"
@@ -602,9 +634,17 @@ KEY_TXT = KEY_DIR / "key"
 def load_key() -> Tuple[Optional[str], str]:
     """返回 (key, 来源说明)。都没有则 (None, 提示)。"""
     import os
-    env = os.environ.get(KEY_ENV, "").strip()
-    if env:
-        return env, f"环境变量 {KEY_ENV}"
+    for env_name in KEY_ENVS:
+        env = os.environ.get(env_name, "").strip()
+        if env:
+            return env, f"环境变量 {env_name}"
+    try:
+        if KEY_TXT.is_file():
+            k = KEY_TXT.read_text(encoding="utf-8").strip()
+            if k:
+                return k, str(KEY_TXT)
+    except Exception:
+        pass
     try:
         if KEY_JSON.is_file():
             data = json.loads(KEY_JSON.read_text(encoding="utf-8"))
@@ -613,14 +653,7 @@ def load_key() -> Tuple[Optional[str], str]:
                 return k, str(KEY_JSON)
     except Exception:
         pass
-    try:
-        if KEY_TXT.is_file():
-            k = KEY_TXT.read_text(encoding="utf-8").strip()
-            if k:
-                return k, str(KEY_TXT)
-    except Exception:
-        pass
-    return None, f"未找到（期望 {KEY_ENV} 或 {KEY_JSON}）"
+    return None, f"未找到（期望 {' / '.join(KEY_ENVS)} 或 {KEY_TXT}）"
 
 
 def check_key(timeout: float = 8.0) -> int:
@@ -656,7 +689,10 @@ def check_key(timeout: float = 8.0) -> int:
 # 7. CLI
 # --------------------------------------------------------------------------
 
-def load_stops(path: Optional[str], from_wgs84: bool) -> Tuple[List[Stop], str, str]:
+def load_stops(path: Optional[str], from_wgs84: bool,
+               from_bd09: bool = False) -> Tuple[List[Stop], str, str]:
+    if from_wgs84 and from_bd09:
+        raise SystemExit("--from-wgs84 与 --from-bd09 不能同时指定")
     title, subtitle = DEFAULT_TITLE, DEFAULT_SUBTITLE
     if path:
         data = json.loads(Path(path).read_text(encoding="utf-8"))
@@ -666,13 +702,20 @@ def load_stops(path: Optional[str], from_wgs84: bool) -> Tuple[List[Stop], str, 
             raw = data.get("stops", [])
             title = data.get("title", title)
             subtitle = data.get("subtitle", subtitle)
-        stops = [Stop(str(r["name"]), float(r["lon"]), float(r["lat"]), r.get("note", ""))
-                 for r in raw]
+        stops = []
+        for idx, r in enumerate(raw, 1):
+            lon_val = r["lon"] if "lon" in r else r.get("lng")
+            if lon_val is None or "lat" not in r or "name" not in r:
+                raise SystemExit(f"第 {idx} 个点位缺少必填字段（需要 name / lon(或 lng) / lat）：{r}")
+            stops.append(Stop(str(r["name"]), float(lon_val), float(r["lat"]), str(r.get("note", ""))))
     else:
         stops = list(DEFAULT_STOPS)
     if from_wgs84:
         for s in stops:
             s.lon, s.lat = wgs84_to_gcj02(s.lon, s.lat)
+    elif from_bd09:
+        for s in stops:
+            s.lon, s.lat = bd09_to_gcj02(s.lon, s.lat)
     if len(stops) < 2:
         raise SystemExit("至少需要 2 个点位")
     return stops, title, subtitle
@@ -684,20 +727,21 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--out", default="行程/_demo_route.svg", help="SVG 输出路径")
     ap.add_argument("--html", default=None, help="同时输出带链接的 HTML")
     ap.add_argument("--links", default=None, help="把链接清单写成 JSON")
-    ap.add_argument("--from-json", default=None, help="从 JSON 读点位")
-    ap.add_argument("--from-wgs84", action="store_true", help="输入是 GPS 原始坐标，先转 GCJ-02")
+    ap.add_argument("--from-json", default=None, help="从 JSON 读点位（兼容 lon 与 lng）")
+    ap.add_argument("--from-wgs84", action="store_true", help="输入是 GPS/OSM 坐标（WGS-84），先转 GCJ-02")
+    ap.add_argument("--from-bd09", action="store_true", help="输入是百度坐标（BD-09），先转 GCJ-02")
     ap.add_argument("--mode", default="car", choices=MODES, help="出行方式")
     ap.add_argument("--title", default=None, help="覆盖标题")
     ap.add_argument("--live", action="store_true",
                     help="用 OSRM 公共路由算真实路程/耗时（无需 Key，联网）")
     ap.add_argument("--check-key", action="store_true",
-                    help="只检查 AMAP_MAPS_API_KEY / ~/.dsh/amap 里的 key 是否可用")
+                    help="只检查 AMAP_MAPS_API_KEY / AMAP_KEY / ~/.dsh/amap 里的 key 是否可用")
     args = ap.parse_args(argv)
 
     if args.check_key:
         return check_key()
 
-    stops, title, subtitle = load_stops(args.from_json, args.from_wgs84)
+    stops, title, subtitle = load_stops(args.from_json, args.from_wgs84, args.from_bd09)
     if args.title:
         title = args.title
 
@@ -707,7 +751,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(svg, encoding="utf-8")
 
-    links = build_links(stops, mode=args.mode)
+    links = build_links(stops, mode=args.mode, live=live)
 
     if args.links:
         p = Path(args.links)
@@ -725,6 +769,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.links:
         print(f"[ok] JSON -> {Path(args.links).resolve()}")
     print(f"[i]  点位 {len(stops)} 个，直线总里程 {links['total_distance']}（{args.mode}）")
+    if links.get("markers_truncated"):
+        print(f"[warn] 点位超过 {MAX_MARKERS} 个，uri.amap.com/marker 单链上限为 {MAX_MARKERS}；"
+              f"已按每批 {MAX_MARKERS} 个拆入 links.json 的 markers_batches", file=sys.stderr)
     if live:
         print(f"[i]  实际路程 {fmt_distance(live['total_m'])}，"
               f"{'约 ' if live['time_is_estimate'] else ''}"

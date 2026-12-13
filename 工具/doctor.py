@@ -47,9 +47,10 @@ def check_osrm():
 
 
 def _amap_key():
-    env = os.environ.get("AMAP_MAPS_API_KEY", "").strip()
-    if env:
-        return env, "env"
+    for env_name in ("AMAP_MAPS_API_KEY", "AMAP_KEY"):
+        env = os.environ.get(env_name, "").strip()
+        if env:
+            return env, f"env:{env_name}"
     home = Path.home()
     for p in (home / ".dsh/amap/key", home / ".dsh/amap/credentials.json"):
         try:
@@ -68,7 +69,7 @@ def _amap_key():
 def check_amap():
     key, where = _amap_key()
     if not key:
-        return "NOKEY", "未配置（存 ~/.dsh/amap/key 或设 AMAP_MAPS_API_KEY）"
+        return "NOKEY", "未配置（存 ~/.dsh/amap/key 或设 AMAP_MAPS_API_KEY / AMAP_KEY）"
     try:
         _, body = http(f"https://restapi.amap.com/v3/ip?key={key}", timeout=10)
         d = json.loads(body)

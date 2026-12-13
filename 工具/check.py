@@ -6,9 +6,10 @@
   1. Python 语法：所有 .py 都能被 ast.parse
   2. JSON 可解析：所有 .json 都是合法 JSON
   3. 本机链接：Markdown 正文里的相对链接 / 图片都能在仓库里找到（代码块里的示例不算）
-  4. 技能元数据：.dsh/skills/*/SKILL.md 带 name 与 description frontmatter
-  5. 脚本冒烟：零 Key 跑一遍 amap_route.py 内置样例，产物存在且可解析
+  4. 技能元数据：.dsh/skills/*/SKILL.md 带 name 与 description frontmatter，且脚本清单完整
+  5. 脚本冒烟：零 Key 跑一遍 amap_route.py 内置样例 + 核心脚本纯逻辑回归检查
   6. 疑似密钥：token / 私钥 / 带凭据的 GitHub URL 不得入库
+  7. 私密本机路径：技能与模板文件中不得硬编码 /Users/<name>/ 等个人绝对路径
 
 只查仓库里已跟踪的文件（git ls-files），tmp/、登录态与二进制不在范围内。
 
@@ -20,6 +21,7 @@
 """
 import argparse
 import ast
+import importlib.util
 import json
 import os
 import re
@@ -47,6 +49,8 @@ SECRET_PATTERNS = [
     ("AWS access key", re.compile(r"AKIA[0-9A-Z]{16}")),
     ("OpenAI 风格 key", re.compile(r"sk-[A-Za-z0-9]{32,}")),
 ]
+
+LOCAL_PATH_RE = re.compile(r"(?:/Users/[A-Za-z0-9._-]+/|/home/[A-Za-z0-9._-]+/|[A-Za-z]:\\Users\\[A-Za-z0-9._-]+\\)")
 
 
 def repo_files():
@@ -147,7 +151,26 @@ def check_skills(files, fail, ok):
         for field in ("name:", "description:"):
             if field not in head:
                 fail.append(f"SKILL.md frontmatter 缺 {field} {rel}")
-    ok.append(f"技能 frontmatter {count} 个")
+    # 额外检查 travel-guide/SKILL.md 是否列出其 scripts/ 下全部脚本
+    tg_skill = ROOT / ".dsh/skills/travel-guide/SKILL.md"
+    tg_scripts_dir = ROOT / ".dsh/skills/travel-guide/scripts"
+    if tg_skill.is_file() and tg_scripts_dir.is_dir():
+        skill_text = read_text(tg_skill)
+        for py in sorted(tg_scripts_dir.glob("*.py")):
+            if py.name not in skill_text:
+                fail.append(f"travel-guide/SKILL.md 未提及脚本：{py.name}")
+    # 检查 .agents/skills.json（如存在）是否为合法 JSON 且指向有效路径
+    ag_cfg = ROOT / ".agents/skills.json"
+    if ag_cfg.is_file():
+        try:
+            cfg = json.loads(read_text(ag_cfg))
+            for entry in cfg.get("entries", []):
+                p = entry.get("path", "")
+                if p and not p.startswith(("/", "~")) and not (ROOT / p).exists():
+                    fail.append(f".agents/skills.json 指向不存在的路径：{p}")
+        except (json.JSONDecodeError, OSError) as exc:
+            fail.append(f".agents/skills.json 解析失败：{exc}")
+    ok.append(f"技能 frontmatter 与脚本清单 {count} 个")
 
 
 def check_route_smoke(fail, ok):
@@ -190,6 +213,117 @@ def check_route_smoke(fail, ok):
     ok.append("amap_route.py 零 Key 冒烟")
 
 
+def _load_module(name, path):
+    spec = importlib.util.spec_from_file_location(name, str(path))
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def check_script_logic(fail, ok):
+    """零网络回归测试：覆盖曾踩过的核心脚本解析与边界逻辑。"""
+    sdir = ROOT / ".dsh/skills/travel-guide/scripts"
+    cases = 0
+
+    # 1. xhs_pick._num
+    try:
+        xhs = _load_module("_chk_xhs", sdir / "xhs_pick.py")
+        for raw, want in [("1.2万", 12000), ("3.5万+", 35000), ("2.5千", 2500), ("985", 985), (None, 0), ("", 0)]:
+            got = xhs._num(raw)
+            if got != want:
+                fail.append(f"xhs_pick._num({raw!r}) = {got}，期望 {want}")
+        cases += 1
+    except Exception as exc:  # noqa: BLE001
+        fail.append(f"xhs_pick 回归检查异常：{exc}")
+
+    # 2. douyin_pick.video_id
+    try:
+        dy = _load_module("_chk_dy", sdir / "douyin_pick.py")
+        vid = "7373860356739090473"
+        for sample in (
+            f"https://www.douyin.com/shipin/{vid}",
+            f"https://www.douyin.com/video/{vid}?foo=1",
+            f"https://www.douyin.com/user/abc?modal_id={vid}",
+            vid,
+        ):
+            if dy.video_id(sample) != vid:
+                fail.append(f"douyin_pick.video_id({sample!r}) 解析错误")
+        cases += 1
+    except Exception as exc:  # noqa: BLE001
+        fail.append(f"douyin_pick 回归检查异常：{exc}")
+
+    # 3. amap_route: lng 兼容、BD-09 转换、>10 点分批
+    try:
+        amap = _load_module("_chk_amap", sdir / "amap_route.py")
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "pts.json"
+            pts = [{"name": f"点{i}", "lng": 121.4 + i * 0.002, "lat": 31.2 + i * 0.001, "note": f"T{i}"}
+                   for i in range(12)]
+            p.write_text(json.dumps(pts, ensure_ascii=False), encoding="utf-8")
+            stops, _, _ = amap.load_stops(str(p), from_wgs84=False, from_bd09=True)
+            if len(stops) != 12:
+                fail.append("amap_route.load_stops(lng + bd09) 数量异常")
+            links = amap.build_links(stops, mode="walk")
+            if not links.get("markers_truncated") or len(links.get("markers_batches", [])) != 2:
+                fail.append("amap_route.build_links 超过 10 点未正确分批")
+        cases += 1
+    except Exception as exc:  # noqa: BLE001
+        fail.append(f"amap_route 回归检查异常：{exc}")
+
+    # 4. share_card.render_html（兼容真实示例 + highlights/night）
+    try:
+        sc = _load_module("_chk_sc", sdir / "share_card.py")
+        sample_spec = ROOT / "行程/2026-11-11-长风公园-苏州河/分享卡片.json"
+        if sample_spec.is_file():
+            spec = json.loads(read_text(sample_spec))
+            html = sc.render_html(spec, theme="forest")
+            if spec["title"] not in html:
+                fail.append("share_card.render_html 示例渲染缺标题")
+        html2 = sc.render_html({
+            "title": "测试行程",
+            "highlights": [{"label": "预算", "value": "¥500"}],
+            "days": [{"label": "Day 1", "theme": "测试", "stops": [{"time": "09:00", "name": "A", "note": "B"}]}],
+        }, theme="night")
+        if "¥500" not in html2 or "#0f1722" not in html2:
+            fail.append("share_card.render_html(highlights/night) 渲染异常")
+        cases += 1
+    except Exception as exc:  # noqa: BLE001
+        fail.append(f"share_card 回归检查异常：{exc}")
+
+    # 5. food_pick.resolve_city_id（未知城市不得静默回落上海）
+    try:
+        fp = _load_module("_chk_fp", sdir / "food_pick.py")
+        if fp.resolve_city_id("上海") != 1 or fp.resolve_city_id("上海市") != 1:
+            fail.append("food_pick.resolve_city_id('上海'/'上海市') 解析错误")
+        if fp.resolve_city_id("未收录测试城市") is not None:
+            fail.append("food_pick.resolve_city_id 未知城市应返回 None 而非静默回落")
+        if fp.resolve_city_id("未收录测试城市", explicit_id=999) != 999:
+            fail.append("food_pick.resolve_city_id explicit_id 未生效")
+        cases += 1
+    except Exception as exc:  # noqa: BLE001
+        fail.append(f"food_pick 回归检查异常：{exc}")
+
+    ok.append(f"核心脚本纯逻辑回归 {cases} 组")
+
+
+def check_local_paths(files, fail, ok):
+    """公开文档、技能、调研与模板中不得硬编码个人本机绝对路径。"""
+    checked = 0
+    for rel in files:
+        s = rel.as_posix()
+        if not (s.startswith((".dsh/skills/travel-guide/", "模板/", "research/")) or s == "README.md"):
+            continue
+        if rel.suffix.lower() not in TEXT_EXT:
+            continue
+        checked += 1
+        text = read_text(ROOT / rel)
+        m = LOCAL_PATH_RE.search(text)
+        if m:
+            fail.append(f"疑似硬编码本机私人路径 {rel}: {m.group(0)}")
+    ok.append(f"公开文档私密路径检查 {checked} 个文件")
+
+
 def check_secrets(files, fail, ok):
     count = 0
     for rel in files:
@@ -221,7 +355,9 @@ def main():
     check_links(files, fail, ok)
     check_skills(files, fail, ok)
     check_route_smoke(fail, ok)
+    check_script_logic(fail, ok)
     check_secrets(files, fail, ok)
+    check_local_paths(files, fail, ok)
 
     print(f"检查了 {len(files)} 个已跟踪文件")
     for line in ok:

@@ -19,11 +19,22 @@ import urllib.parse
 from datetime import datetime
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[4]
-sys.path.insert(0, str(ROOT / "工具" / "food-browser"))
+def _find_food_browser_dir():
+    """向上查找 工具/food-browser 目录（避免强绑定技能安装层级）。"""
+    here = Path(__file__).resolve()
+    for base in (*here.parents, Path.cwd(), *Path.cwd().parents):
+        cand = base / "工具" / "food-browser"
+        if (cand / "cdp.py").is_file():
+            return cand
+    return here.parents[4] / "工具" / "food-browser"
+
+
+sys.path.insert(0, str(_find_food_browser_dir()))
 import cdp as cdp_mod  # noqa: E402
 
-# 常用城市 → 大众点评 cityId
+MIN_SAFE_GAP = 3.0
+
+# 已核验的常用城市 → 大众点评 cityId（未收录城市请通过 --city-id 显式指定，绝不静默回落到上海）
 CITY_IDS = {
     "上海": 1, "北京": 2, "杭州": 3, "广州": 4, "南京": 5, "苏州": 6,
     "深圳": 7, "成都": 8, "重庆": 9, "天津": 10, "宁波": 11, "无锡": 13,
@@ -33,6 +44,16 @@ CITY_IDS = {
     "东莞": 205, "佛山": 208, "桂林": 219, "三亚": 231, "贵阳": 258,
     "昆明": 267, "丽江": 269, "拉萨": 316, "乌鲁木齐": 326, "长沙": 344,
 }
+
+
+def resolve_city_id(city, explicit_id=None):
+    """解析城市对应的点评 cityId；未收录时返回 None（不静默猜城市）。"""
+    if explicit_id is not None:
+        return int(explicit_id)
+    key = (city or "").strip()
+    if key.endswith("市") and len(key) > 1:
+        key = key[:-1]
+    return CITY_IDS.get(key)
 
 
 def _check_blocked(url, title, body):
@@ -207,13 +228,25 @@ def _parse_deal_block(buf):
     }
 
 
-def fetch_dianping(city, keyword, limit=3, fetch_detail=True, gap=3.0, port=cdp_mod.DEFAULT_PORT):
+def fetch_dianping(city, keyword, limit=3, fetch_detail=True, gap=3.0,
+                   port=cdp_mod.DEFAULT_PORT, city_id=None):
     """查询大众点评（美团同源）商户列表与详情团购。"""
-    city_id = CITY_IDS.get(city, 1)
-    search_url = f"https://www.dianping.com/search/keyword/{city_id}/0_{urllib.parse.quote(keyword)}"
+    cid = resolve_city_id(city, city_id)
+    if cid is None:
+        return {
+            "platform": "美团/大众点评",
+            "city": city,
+            "keyword": keyword,
+            "search_url": "",
+            "status": "UNSUPPORTED_CITY",
+            "message": f"内置城市表未收录「{city}」，请传 --city-id <点评城市ID>（可在 dianping.com 切换城市后从搜索页 URL /search/keyword/<id>/ 查看）",
+            "shops": [],
+        }
+    search_url = f"https://www.dianping.com/search/keyword/{cid}/0_{urllib.parse.quote(keyword)}"
     tab = cdp_mod.new_tab("about:blank", port=port)
     cli = cdp_mod.CDPClient(tab["webSocketDebuggerUrl"])
-    result = {"platform": "美团/大众点评", "city": city, "keyword": keyword, "search_url": search_url, "status": "OK", "shops": []}
+    result = {"platform": "美团/大众点评", "city": city, "city_id": cid, "keyword": keyword,
+              "search_url": search_url, "status": "OK", "shops": []}
     try:
         cli.call("Page.enable")
         cli.call("Runtime.enable")
@@ -267,6 +300,10 @@ def fetch_dianping(city, keyword, limit=3, fetch_detail=True, gap=3.0, port=cdp_
                 blk = _check_blocked(det_page.get("url"), det_page.get("title"), " ".join(det_page.get("lines", [])[:15]))
                 if blk:
                     shop["detail_status"] = blk
+                    result["status"] = blk
+                    result["message"] = "大众点评详情页触发登录或人机验证，已立即停止后续抓取；请在可见 Edge 窗口处理后重试"
+                    result["shops"].append(shop)
+                    break
                 else:
                     det = parse_dianping_detail_lines(det_page.get("lines") or [], det_page.get("url") or shop["url"])
                     shop["rating"] = det["rating"]
@@ -492,16 +529,22 @@ def render_markdown(payload):
 def main():
     ap = argparse.ArgumentParser(description="餐饮评分与团购取材（美团/大众点评 + 抖音，走本地 Edge CDP）")
     ap.add_argument("--city", default="上海", help="城市中文名（默认：上海）")
+    ap.add_argument("--city-id", type=int, default=None, help="显式指定大众点评 cityId（用于内置表未收录城市）")
     ap.add_argument("--keyword", action="append", required=True, help="店名或品类关键词，可重复")
     ap.add_argument("--limit", type=int, default=3, help="每个平台每个关键词取几条（默认 3）")
     ap.add_argument("--source", choices=["all", "dianping", "douyin"], default="all",
                     help="数据源：all（全部）| dianping（美团/大众点评）| douyin（抖音团购探店）")
     ap.add_argument("--no-detail", action="store_true", help="大众点评只抓列表，不进入商户详情页抓团购")
-    ap.add_argument("--gap", type=float, default=3.0, help="页面切换间隔秒数（默认 3，低频防风控）")
+    ap.add_argument("--gap", type=float, default=MIN_SAFE_GAP,
+                    help=f"页面切换间隔秒数（默认/下限 {MIN_SAFE_GAP:g}，低频防风控）")
     ap.add_argument("--port", type=int, default=cdp_mod.DEFAULT_PORT, help="Edge CDP 端口（默认 18061）")
     ap.add_argument("-o", "--out", help="JSON 输出路径")
     ap.add_argument("--md", help="Markdown 摘要输出路径")
     args = ap.parse_args()
+
+    gap = max(args.gap, MIN_SAFE_GAP)
+    if args.gap < MIN_SAFE_GAP:
+        print(f"[info] 页面间隔已按低频边界调整为 {MIN_SAFE_GAP:g} 秒", file=sys.stderr)
 
     try:
         cdp_mod.cdp_version(port=args.port, timeout=2)
@@ -512,18 +555,35 @@ def main():
         )
 
     results = []
-    for kw in args.keyword:
+    dp_halted = False
+    dy_halted = False
+    for idx, kw in enumerate(args.keyword):
+        if idx > 0:
+            time.sleep(gap)
         rec = {"keyword": kw}
         if args.source in ("all", "dianping"):
-            dp = fetch_dianping(args.city, kw, limit=args.limit,
-                                fetch_detail=not args.no_detail, gap=args.gap, port=args.port)
-            rec["dianping"] = dp
-            n_deals = sum(len(s.get("deals") or []) for s in dp.get("shops", []))
-            print(f"[美团/大众点评] {args.city} · {kw}: status={dp['status']}, {len(dp.get('shops', []))} 家店, {n_deals} 个团购")
+            if dp_halted:
+                rec["dianping"] = {"platform": "美团/大众点评", "city": args.city, "keyword": kw,
+                                   "status": "SKIPPED", "message": "前一条已触发验证/登录墙，停止继续请求", "shops": []}
+            else:
+                dp = fetch_dianping(args.city, kw, limit=args.limit,
+                                    fetch_detail=not args.no_detail, gap=gap,
+                                    port=args.port, city_id=args.city_id)
+                rec["dianping"] = dp
+                n_deals = sum(len(s.get("deals") or []) for s in dp.get("shops", []))
+                print(f"[美团/大众点评] {args.city} · {kw}: status={dp['status']}, {len(dp.get('shops', []))} 家店, {n_deals} 个团购")
+                if dp["status"] in ("NEED_VERIFY", "NEED_LOGIN"):
+                    dp_halted = True
         if args.source in ("all", "douyin"):
-            dy = fetch_douyin_deals(args.city, kw, limit=max(args.limit, 4), port=args.port)
-            rec["douyin"] = dy
-            print(f"[抖音团购探店] {args.city} · {kw}: status={dy['status']}, {len(dy.get('items', []))} 条线索")
+            if dy_halted:
+                rec["douyin"] = {"platform": "抖音团购探店", "city": args.city, "keyword": kw,
+                                 "status": "SKIPPED", "message": "前一条已触发验证/登录墙，停止继续请求", "items": []}
+            else:
+                dy = fetch_douyin_deals(args.city, kw, limit=max(args.limit, 4), port=args.port)
+                rec["douyin"] = dy
+                print(f"[抖音团购探店] {args.city} · {kw}: status={dy['status']}, {len(dy.get('items', []))} 条线索")
+                if dy["status"] in ("NEED_VERIFY", "NEED_LOGIN"):
+                    dy_halted = True
         results.append(rec)
 
     payload = {
